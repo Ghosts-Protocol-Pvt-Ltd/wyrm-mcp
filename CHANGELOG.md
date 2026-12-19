@@ -2,6 +2,231 @@
 
 All notable changes to Wyrm MCP Server will be documented in this file.
 
+## [10.1.0] - 2026-12-19 - Live sessions, a smaller install, and post-quantum signatures
+
+Wyrm 10.1 keeps track of every Claude Code session on a machine while it works, and stops two
+of them sending, pushing or deploying the same thing at once. A global install on Linux x64 is
+far smaller, licences and the audit trail can carry a second, post-quantum signature, and a hook
+command that meets a word it does not know now refuses instead of installing.
+
+The full suite at the release code, 46f97d4, on 19 December 2026 (Linux x64, Node 22): 7,417 passed,
+4 skipped, 7,421 tests in 518 suites (1 suite skipped). The package was then installed new, and over
+10.0.0, in empty home folders on Linux. macOS and Windows were not run for this release.
+
+### Upgrade notes first
+- **Two new Claude Code hooks.** `wyrm setup` installs and wires `wyrm-session-live.mjs`
+  (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd) and `wyrm-lease-guard.mjs`
+  (PreToolUse, PostToolUse and PostToolUseFailure, for Bash and the WhatsApp send tool). The
+  package's postinstall refresh does not add hooks that are not already there: run `wyrm setup`
+  once to get them.
+- **The guard can refuse a command.** While one live session holds a branch, a pull request, a
+  chat or a deploy, another session is refused: for up to 5 minutes after a message, 10 after a
+  push or merge and 30 after a deploy.
+- **The session hook stores some of your text,** with the capture ledger on or off. It keeps the
+  first line of each prompt and, at most every five minutes, the latest prompt line and the first
+  400 characters of the reply, with credentials redacted by shape. Other live sessions on the
+  machine are shown the prompt line, at most 120 characters. The hook's own state is in
+  `~/.local/state/wyrm-live/` (mode 0600), where the latest prompt line is kept before redaction
+  until the session ends, or for 7 days after a crash.
+- **These two hooks have no switch of their own.** To go without them, delete their entries from
+  `~/.claude/settings.json`; the next `wyrm setup` adds them back.
+- **No migration, by decision.** The store stays at schema 55. The lease table is created the
+  first time a lease is taken, the way the vectors table and the cloud push ledger are, and
+  records no migration number. A new
+  migration number would make every release that predates it open a shared store read-only and
+  fail `wyrm doctor`; this way an older release on the same store stays writable and its schema
+  check still passes, and it never reads the lease table.
+- **The live list is stricter.** `wyrm_presence action=list` (and `wyrm presence list --json`)
+  shows an agent only while its TTL has not run out and, where a pid was recorded, that process
+  is alive. Before, a recorded process alone kept a row listed, so a window left open since the
+  morning showed as live all day. Plain `wyrm presence list` still shows every row with its
+  verdict. Clean-up still keeps an idle row whose process is alive, and a lease holder whose
+  process is alive still keeps its own unexpired leases.
+- **macOS and Windows: the TTL alone.** Without `/proc` no process start time is read and no
+  pid is recorded, so a session, and a lease holder, is live by its heartbeat TTL alone. A
+  deploy that runs past the holder's 15-minute presence TTL with no heartbeat can then lose its
+  lease before the lease's own time is up, and every release is audited as unconfirmed.
+- **Each prompt now waits for one `wyrm presence list --json`.** It reads through a read-only
+  handle with a 150 ms busy timeout and shows nothing rather than wait (the first build of this
+  feature opened the store the usual way, whose migration check takes the write lock: 0.6 to
+  1.0 s on a 271 MB store, 3.15 s behind another writer). Measured on 7 December 2026: about
+  70 ms on an empty store, on a 259 MB store, and on that store while another process held a
+  write transaction; about 130 ms for the whole UserPromptSubmit hook. The session hook's other
+  work runs detached.
+- **The lease guard waits too:** up to 1.5 seconds before, and again after, a push, merge, deploy
+  or WhatsApp send. Other commands take no lease.
+- **The hooks run the `wyrm` of the package they ship in,** by absolute path, never a `wyrm`
+  found on PATH.
+- **Telegram bot tokens are now redacted** wherever text is (a bot id of 8 to 10 digits, a colon,
+  35 characters), and refused where an id or a key is stored as given. A token whose bot id has
+  7 digits is not caught. Tokens stored before the upgrade are not changed: run
+  `wyrm maintenance redact --apply`.
+- **Wyrm may ask you for a rating, rarely.** On a real terminal, after at least 5 recorded
+  sessions, it can ask for a score from 0 to 9 and, once you have answered, for a GitHub star or
+  a report: at most 4 asks in all, at least 30 days apart. Enter skips, and it never asks after a
+  command that failed. The answer stays in `~/.wyrm/engagement.json`, a file the first terminal
+  command after the upgrade creates to record the version. `wyrm feedback --never-ask` ends the
+  questions for good, `WYRM_NO_ASK=1` for one shell.
+- **No telemetry is switched on.** The active-install count described below sends nothing unless
+  you set `WYRM_INSTALL_COUNT=1`, and its server is not running yet.
+
+### Live sessions
+Every Claude Code session on a machine shares one Wyrm, and until now it lost track of them:
+presence was announced once at SessionStart and never refreshed, it said nothing about what a
+session was doing, nothing stopped two sessions messaging the same person, pushing the same
+branch or deploying the same repo at once, and a session that crashed left no notes. Full
+description in `docs/LIVE-SESSIONS.md`.
+
+#### Presence
+- `wyrm presence announce` takes `--doing` (redacted, at most 200 characters), `--cwd`,
+  `--branch`, `--file` and `--session`. A repeated announce is a heartbeat that changes only
+  the fields it names.
+- `wyrm presence list --json` prints the live board: agents whose TTL has not run out and whose
+  recorded process is alive, every field, and the leases each holds.
+- `wyrm_presence action=list` shows each live agent's doing line, branch, folder and when it was
+  last seen; a doing line, folder or branch that reads like an instruction to the agent is
+  withheld. MCP `announce` stores the doing line as the CLI does (scrubbed, one line, at most 200
+  characters), and every listing shows at most 200 characters of it.
+
+#### Leases
+- `wyrm lease take|release|list`, and `wyrm_presence action=lease_take|lease_release|lease_list`
+  (three hidden handlers behind the existing noun; the advertised surface does not grow). A take
+  is granted when the key is free, expired, already the caller's, or held by an agent that is no
+  longer live; otherwise `wyrm lease take` exits 3 with one JSON line
+  `{holder, doing, what, since, expires}`. A holder whose recorded process is alive keeps its own
+  unexpired leases past its presence TTL, so a deploy longer than 15 minutes (no heartbeat while
+  it runs) keeps its lease; a holder whose process is gone loses it at once. Every grant refreshes
+  the taker's heartbeat, and a re-take by the holder never shortens its lease. Releasing presence
+  releases the agent's leases. A key that looks like a credential is refused. Over MCP the
+  refusal and the list show a lease's key, holder and label (and the names in a forced release)
+  only when they are plain: one that reads like an instruction to the agent, carries `<` or
+  `>`, or opens with a chat role and a colon (`system:`, `assistant:`, `user:`, `human:`) is
+  withheld, and a holder or a forced release's agent is shown only as a session id
+  (`claude-` and 8 hex digits).
+- Only the holder releases a lease (`wyrm lease release --agent <id> [--key <k>]`). Another agent
+  can release it with `--force` (MCP: `force`): written to the audit log and named in the lease
+  listings, and on that agent's line of the presence board, for 15 minutes. A release whose
+  caller Wyrm cannot confirm as the agent (it does not descend from the agent's recorded
+  process) is written to the audit log as well (`lease.release_unconfirmed`).
+- `--stdin-args` (presence, session, lease): flag values from a JSON object on stdin, so text never
+  has to ride a command line.
+
+#### Hooks
+- `wyrm-session-live.mjs`: announces each session, says what it is doing on every prompt, shows
+  the other live sessions (at most six lines), heartbeats at most once a minute after tool
+  calls, writes the session journal at most every five minutes, and releases on SessionEnd.
+  The listing shows only rows shaped like a Claude session's own record (an agent id `claude-` and
+  8 hex digits, an existing absolute folder, a branch name of at most 64 characters that is not a
+  sentence, lease keys in the key shapes with any folder in them existing), every field screened,
+  the doing line cut to 200 characters; other rows and leases are counted, not shown. Prompt and
+  reply text reach the CLI on stdin only.
+- `wyrm-lease-guard.mjs`, on PreToolUse, PostToolUse and PostToolUseFailure for Bash and the
+  WhatsApp send tool: leases `chat:<jid>` (300 s), `git:<repo>:<branch>` (600 s, push, and merge on
+  main or master), `pr:<owner/repo>` or `pr:<repo>` (600 s; the `--repo` or PR URL, else the
+  folder's repository), `deploy:<repo>` (1800 s) and `deploy:<script name>` for `~/bin/deploy-*`
+  (1800 s). Before the call the lease is pending: 60 s, or the time a Bash call may run plus
+  30 s, never past the full time; that time is the call's own timeout (capped by
+  `BASH_MAX_TIMEOUT_MS` when set), else `BASH_DEFAULT_TIMEOUT_MS` when set, else 120 s. After
+  the call it is held in full; when the call fails, or a later key of the same call is refused,
+  the keys that call took are given back. Heredoc bodies are text, not commands (a `<<` inside
+  quotes or `$((...))` is not a heredoc; `<<\EOF` is, and so is one inside `"$(...)"`), a
+  `#` at the start of a word is a comment to the end of the line, and a backslash at the end of
+  a line joins it to the next. Wrappers are looked through with their options: `nice`, `ionice`,
+  `timeout` (and its duration), `taskset` (and its mask), `stdbuf`, `chrt` (and its priority),
+  `sudo`, `env` (and its `NAME=value` pairs), `time`, `nohup`, `exec`, `command`; so are `npx`,
+  `bunx`, `npm exec`, `pnpm exec`, `pnpm dlx` and `yarn dlx`, and a version on the package name. `~`,
+  `$HOME`, `${HOME}` and variables assigned earlier in the same command are expanded; a folder
+  still unknown after that takes no lease. It denies the call while another live session holds
+  the key, naming the holder and saying to read the chat or check the branch first; every field
+  of the reason is shown only in the shape the guard writes, the doing line cut to 200
+  characters. It denies a Bash `wyrm lease release` or `wyrm presence release` naming another
+  agent without `--force`. It fails open, and logs that it did, when Wyrm errors or takes more
+  than 1.5 seconds. Not seen: `bash -c`, `eval`, a script fed to a shell on stdin, a command
+  inside `$(...)` or backticks, a jid in a file or a variable.
+
+### Smaller install
+- At install, Wyrm removes from its own `node_modules` the runtime files the machine can never
+  load: the ONNX runtime's binaries for other systems and processors, and the browser-only GPU
+  builds. On Linux x64 it also keeps the installer from fetching the 284 MB CUDA provider, which
+  Wyrm does not use. Measured on Linux x64 on 18 November 2026 with the 9.5.0 package and an
+  earlier version of these scripts: 780 MiB without the removal, 188 MiB with it. The 10.1.0
+  package itself, installed globally on 19 December 2026, takes 185 MiB, new or over 10.0.0.
+- It acts only on the exact runtime version that was checked (1.31.1) and only on files inside
+  Wyrm's own folder. A shared copy (a project install, `npx`, pnpm, `npm link`) is left as it is,
+  so those installs stay the size they were. A global upgrade (`npm install -g` or `wyrm update`)
+  replaces the runtime files, so it ends at the small size too.
+- On Linux x64 small text files are left under the names of the GPU libraries. To use the real
+  ones, set `WYRM_KEEP_RUNTIME_BINARIES=1` for every install; it keeps everything.
+- `wyrm doctor` says when embedding runs on the slower WebAssembly runtime.
+
+### Post-quantum signatures
+- **Licences and the revocation list** can carry two signatures, Ed25519 and ML-DSA-65 (FIPS 204),
+  and both must verify. A two-signature licence with one half or its label removed is refused.
+  Licences signed with Ed25519 alone work as before.
+- This is the first release with the ML-DSA public key built in (SHA-256 of its SPKI DER
+  `0df09b9a60365b8aa5a429c1185e235e2e0d8fffd257e3d18cf8e5d0deede235`). Licences issued today
+  still carry the Ed25519 signature alone.
+- **Audit trail.** With `WYRM_AUDIT_MLDSA_KEY` set beside `WYRM_AUDIT_SIGNING_KEY`, audit rows and
+  checkpoints carry both signatures (about 4.4 KB more per row). Off unless you set it.
+  `wyrm audit verify --require-hybrid` (`require_hybrid` on `wyrm_audit_verify`) refuses every row
+  and checkpoint without both, and needs `--key` with both public keys. `wyrm audit public-key`
+  prints the public keys to give an auditor. Check such a trail with 10.1 or later: 10.0.0, given
+  a key, reports it as broken.
+- Ending a session that still holds a lease writes a `lease.release_unconfirmed` row to the audit
+  trail.
+- The ML-DSA code ships inside the package as one file (`@noble/post-quantum` 0.7.1), with no new
+  runtime dependency. A built copy whose file is missing refuses two-signature licences and signs
+  audit rows with Ed25519 alone, saying so on stderr. It never looks for a replacement elsewhere
+  on the machine.
+
+### Welcome, upgrade note and feedback
+- `wyrm-setup` ends with a short welcome whenever it connects or updates a client. From the next
+  upgrade on, the first command on a terminal prints a two-line note; this upgrade prints none.
+  See the upgrade notes above for the rating question.
+- The upgrade note and the questions never appear off a terminal, in hooks, or with `--json` or
+  `--quiet`.
+
+### Active-install count (off)
+- The client side of an anonymous daily count is in this release and off by default. With
+  `WYRM_INSTALL_COUNT=1` the daily version check would first send a random install id, the
+  operating system family and Wyrm's version. `DO_NOT_TRACK`, a CI run and
+  `WYRM_NO_INSTALL_COUNT=1` keep it off even then. `docs/EGRESS.md` lists it, `wyrm doctor` has a
+  row that says it is off, and `wyrm doctor --egress` prints the exact bytes of the last one sent.
+- The server has not been built, so setting the variable today counts nothing.
+
+### Fixed
+- `wyrm memo`, `wyrm guard` and `wyrm statusline` install when given no argument, and a word they
+  did not know fell through to that install: `wyrm memo stats`, meant as a look, rewrote
+  `~/.claude/settings.json`.
+- An unknown argument to those three commands is refused with exit code 2. The message names a
+  close option when there is one, lists them all and says that nothing was changed. `install` is
+  not an option either (it used to work by accident): each command on its own installs.
+  `wyrm statusline` now takes `--uninstall` as well as `--remove`, as the other two do.
+- Installing over an install that is already right no longer rewrites the settings file. The
+  guard, memo and ledger installers removed and re-added their entries, which moved them below
+  any hook another tool had added since. They now compare the entries first
+  (`src/hook-entries.ts`); a missing, doubled or outdated entry is still repaired.
+- An Ed25519 audit key pasted without its PEM header was read as a file path, and the error
+  message printed the whole key. Errors about `WYRM_AUDIT_SIGNING_KEY`, `WYRM_AUDIT_MLDSA_KEY` and
+  `wyrm audit verify --key` now give a name or code, never the value.
+- `wyrm setup` and `wyrm ledger status` said that nothing is recorded of your prompts when they
+  meant the capture ledger. They now say it of the ledger alone, and setup says what the session
+  hook keeps.
+
+### Security
+- The MCP SDK and the packages it brings in move to releases without known advisories: `npm audit`
+  listed 12 in the shipped dependencies (2 critical, 3 high, 7 moderate) and now lists none. Wyrm
+  now needs MCP SDK 1.32.3 or later.
+
+### Changed
+- The first time a process changes Claude Code's `settings.json` through `wyrm setup` or through
+  the guard, memo or statusline installer or remover, the original is kept beside it as
+  `settings.json.wyrm-backup` (mode 0600), or under a dated name when a different copy is already
+  there.
+- An Ed25519-only licence must now have a key of the form `WRM-XXXX-XXXX-XXXX-XXXX`, the form
+  every issued licence has.
+- 157 tool names answer when called, up from 154. A client still lists 33 by default.
+
 ## [10.0.0] - 2026-11-19 - Wyrm 10: a capture ledger, memory tied to code, dates on facts, and rule-based tidying
 
 Wyrm 10 adds four things to the local memory store: an opt-in record of what happened in your
