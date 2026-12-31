@@ -2,6 +2,510 @@
 
 All notable changes to Wyrm MCP Server will be documented in this file.
 
+## [10.1.1] - 2026-12-30 - Fixes for lost and mixed-up memories
+
+This release fixes memories that were lost, changed or shown where they should not be. Nothing needs a
+schema migration, and a 10.1.0 store opens as it is.
+
+The full suite, in 12 parts, on the release code on 30 December 2026 (Linux x64): 8,597 passed, 4 skipped, none failed.
+macOS and Windows were not run for this release.
+
+### Before you update
+- **If you use cloud sync on more than one computer,** stop it everywhere first and follow the numbered steps
+  under "Cloud sync" below.
+- A passphrase vault that 10.1.1 has opened cannot be read by an earlier Wyrm, which answers "vault
+  decrypt failed" and writes nothing. Update every machine that shares the vault file.
+- Scripts that ran `wyrm truth set`, `wyrm truth purge --yes`, `wyrm review approve`, `wyrm review --auto on|off`, `wyrm grove
+  policy` or another act that is yours now get a refusal: run those in a terminal. An agent sets facts
+  with `wyrm_truth_set` and resolves its own failures with `wyrm_failure_resolve`.
+- A connector whose name resolves to a tailnet or other private address stops until you add it again
+  with `--allow-private`; the error names the command, `wyrm connector add --name <n> --url <u>
+  --workspace <w> --allow-private`, and adding it again keeps its stored token and allowlist. A
+  bridge on this machine (`localhost`, `127.0.0.1`, `[::1]`) keeps working as it was.
+- An agent that used `wyrm_review` to approve or reject now gets the command to hand you.
+- Scripts that run a command with an option it does not have now stop with exit code 2, and an erase exits 1
+  when the old text can still be on disk. Both say what to do.
+
+### Cloud sync: it could replace or delete a memory that had nothing to do with the one it was syncing
+- **What was wrong.** `wyrm cloud sync` matched a row from another machine to the local row with the
+  same row number, and every store numbers its rows from 1. When two machines had each used the same
+  number, a sync could replace unrelated memories, facts and quests with the other machine's, private
+  ones in private projects included, and mark them shared. In many cases it recorded no conflict.
+  Deleting a memory on one machine could delete a different one on the other. The 9.4.0 notes
+  mentioned part of this as a known limit; it was worse than they said.
+- **Who could be affected.** Anyone who ran `wyrm cloud sync` (a Pro feature), or its daemon, on two or
+  more machines and added memory on more than one of them. That includes a second machine that started
+  empty: after its first sync both machines number on from the same place, so the next memories they
+  add collide. Not affected: one machine on its own, a store that never synced, and an account where
+  every memory was added on the same machine. `wyrm backup`, the snapshot daemon and the hosted
+  connector do not use this code.
+- If you use Wyrm on one computer, just update it. You can ignore the reminder about other computers.
+- **What to do with more than one: stop sync everywhere, update every computer, then sync.**
+  1. Stop background sync on every computer: `wyrm cloud daemon stop`. Do not sync by hand either.
+  2. Update Wyrm on every computer: `wyrm update`. Until a computer is updated, its sync can lose
+     memories, private ones too, or bring nothing in. Never sync with 10.1.0 again after 10.1.1 has
+     used the same memory.
+  3. Sync each computer: `wyrm cloud sync`.
+  4. When all of them have synced, send everything again, once on each:
+     `wyrm cloud sync --since 2000-01-01`. Do not run this before every computer is updated: it can
+     bring back memories you deleted or renamed.
+  5. Wait a minute, then sync each computer until it says `Pulled: 0` with no error.
+  6. On each computer, take back anything you miss. Do this before you reject, prune or erase
+     anything. In each project's folder, tell your agent: "Call wyrm_replication with
+     action=conflicts and show me all of them". Then, for one you want: "Take back number 12". A
+     memory it takes back waits for your yes in `wyrm review`. A fact you had set yourself, you set
+     again: `wyrm truth set <key> "<value>"`.
+  7. Delete again what you had deleted and what came back, on every computer that shows it. Erase
+     again what you had erased.
+  8. Start background sync again if you use it: `wyrm cloud daemon start`.
+
+  Step 4 is needed because an older Wyrm refused shared memories whose number it was using itself, and
+  does not ask for them again. Even in this order it can bring back something you deleted, or erased with
+  `wyrm forget` or `wyrm truth purge`, on 10.1.0. Step 5 can take several syncs: one reads at most 5,000
+  rows and does not say that there is more. Step 6 is needed because a delete made on 10.1.0 names only a
+  row number, so it can take a memory you did not delete, and because 10.1.0 replaced memories: the text
+  is then only in the sync conflicts, on some of the computers.
+
+  After a sync these steps are shown until they are done, and `wyrm cloud help` lists them at any time. If
+  you use cloud sync, the note Wyrm shows once after an update says the first one and where the rest is.
+- **The server will start refusing downloads to 10.1.0 and older after this release,** because they are
+  what replaced a computer's own memories. From then on such a computer gets nothing from the others
+  until it is updated, what it sends still reaches the updated ones, and `wyrm cloud sync` there says to
+  update; background sync says so only in its log (`~/.wyrm/wyrm-sovereign-sync.log`). Until then a sync
+  on 10.1.0 can still replace memories on that computer, private ones included, also when
+  the others are updated. The server goes by the name an old Wyrm sends with each request, so a proxy
+  that removes that name lets it through.
+- **Changes take about 30 seconds to reach your other computers.** `Pulled: 0` straight after a change
+  is normal: sync again a little later.
+- **Overwritten memories come back only from a backup** made before the sync that replaced them
+  (`wyrm backup list`). The server cannot give them back. For some shared ones the replaced text is
+  still in the sync conflicts: ask your agent, in that project's folder, for `wyrm_replication action=conflicts`.
+- **What it does now.** Every record has an id of its own, carried inside the encryption. A pulled row
+  or delete touches a local row only when that row is the synced copy of the same record. Everything
+  else is added beside it, under a new number when its own is taken, with its project and its links to
+  other rows following. A private row or project is never changed, deleted, added to or shared by a
+  pull.
+- **Shared rows no longer go missing between machines.** The server handed rows out in order of their
+  edit time, so a row edited before the point another machine had read to never reached it. In a test
+  with two machines, a project that joined the cloud lane delivered 4 of its 10 older rows. The edit
+  time is no longer sent, so the server orders by arrival, and all 10 arrive. The server hands out a
+  change only once it has had it for 30 seconds, so that computers sending at the same moment do not
+  hide each other's changes from a third. Rows and deletes that a computer on 10.1.0 sends late will arrive
+  too, once the server has started to refuse old versions. What it sent before that can still be missing: the full
+  re-send (step 4) brings the memories, but never the deletes.
+- **When two machines edited the same memory or quest** the later edit stands, and the other is kept in the
+  sync conflicts; the sync now prints how many. An edit made on top of another machine's edit is no
+  longer taken for a conflict, even when that machine's clock runs behind. Taking back a kept version
+  sends it to the other machines, and adds the row again if the sync had deleted it; before, that
+  closed the conflict and stored nothing. A memory taken back returns to the project and the sharing it
+  had; when an agent takes back a deleted one, it also waits in your review queue. When nothing says
+  which project it had, which can happen with one that 10.1.0 kept, it goes to a private project named
+  "Taken back, project unknown", which never syncs; the answer says so, and how to get it into its own.
+- **A fact set on two computers can have two current values.** Setting a fact makes a new record, so when
+  you set the same one on two computers between syncs, both values stay current on both, and nothing says
+  that there are two. `wyrm ls --type truths` shows both, with their numbers. To settle it, in that
+  project's folder: `wyrm truth revoke <number>` with either number, which retires both, then
+  `wyrm truth set <key> "<value>"`. The new value is private at first. Share it again with
+  `wyrm visibility truth:<new number> org`, or the other computer is left without one. Setting it once
+  more without the revoke replaces only one of the two.
+- **Which edit is later goes by each computer's clock.** With clocks that are wrong by hours, an older edit
+  can win, an edit can stay on one computer only, and a recent memory can show up two or three times. Set
+  the clocks right first.
+- **Removing one memory keeps another one that was filed under its number.** What 10.1.0 replaced is kept
+  in the sync conflicts under the number of the memory that replaced it. Rejecting, pruning or erasing
+  that memory takes its own text out and leaves the other's, also when the two share some of their text
+  or were made in the same second, and taking the other back adds it beside. `wyrm truth purge` removes a
+  kept fact only when it is of the same project.
+- **Erased words can still be in a version kept of another memory.** While its conflict is open, that version
+  stays, because it may be the only copy of another memory or task. `wyrm forget`, `wyrm truth purge` and the
+  sync of a computer that receives the erasure give the number of each conflict with its kind, and the steps for
+  that kind. To remove a memory or a fact: ask your assistant, in that project's folder, to take the version
+  back and for the number it has then, which is not the number of the conflict. The answer to taking it back
+  gives that number; the one in the list is from when the version was kept. For a memory, run `wyrm review
+  reject <number>`; for a fact, run `wyrm truth purge <number> --yes`. No command removes a task: never use the
+  number of a task in those two, because a memory or a fact can have the same number. To look at a task's
+  version, ask your assistant for the list of sync conflicts. To change the task, ask it to settle that conflict
+  with the text you give; the version then stays in the store. Only `wyrm truth purge` looks at the versions of
+  tasks: `wyrm forget` and a computer that receives an erasure do not. For a memory or a fact, settling the
+  conflict the other way keeps the words in the store, where no command reaches them. A version that the list
+  says cannot be taken back (see below) cannot be removed either, and a computer that never had the erased
+  memory cannot tell that another one has its words: look through its list too. Taking a version back replaces
+  the present text of its memory, and a purge removes every value of the fact, so first save what you want to
+  keep. In a conflict that is already settled, the side of it that has the text goes with the erasure when the
+  text they share is 8 characters or longer. A settled version of a fact with the purged name, another value and
+  no known project stays too, and `wyrm truth purge` says so. A text under 8 characters is found only where it
+  is a whole name or text of the version, not inside a longer one. A row that sync holds back because a record
+  it belongs to has not arrived (such as another name of an entity) can keep the words, and forget does not look
+  there. That is rare, and only happens with `wyrm cloud sync --all`. A version that has the text only as a tag
+  stays, because a tag can be a common label: the answer gives those conflicts too, with their kinds. A
+  category, a date or the name of who wrote a version is not looked at.
+- **`wyrm forget` finds what was made from an erased message in the sync conflicts too.** 10.1.0 could replace
+  such a memory, so that it was only there, and `wyrm forget` said that everything made from the message was
+  deleted while its words stayed. A kept version with the exact tag of the message, `lake:<key>`, now goes as a live memory
+  with that tag does, and is counted. When that memory is not on this computer, no delete is sent for it, and
+  the answer says so: another computer can still have it, so look there in the memories and the sync conflicts.
+- **Settling a sync conflict no longer writes over an unrelated memory.** The text went to the row with the
+  number in the conflict, also when another memory had that number by then, and replaced it. `mode=merged` did
+  this for a version kept by 10.1.0; the other modes could do it for a version whose record this store does not
+  know, and for a conflict with a federation peer. Now it goes to the memory it belongs to, wherever that is,
+  or nothing is written, the conflict stays open, and the answer says what to do: save the text as a new memory in its
+  project, then settle the conflict by keeping the memory that is there. A conflict with a peer about a row that is gone
+  is refused the same way; it used to close and store nothing.
+- **Some kept memories cannot be taken back.** When 10.1.0 replaced a memory and then replaced the one that
+  had taken its place, the second is in no list of versions to take back. The list of conflicts now shows
+  its whole text and says so: to keep it, save it as a new memory in its project, then settle the conflict with the
+  mode it names and `saved=true`, which changes no memory.
+- **Stores that already synced keep working.** Their copies are recognised by number, creation time and
+  name together. Where those do not all agree, both rows are kept, so a memory renamed between the last
+  old sync and the first new one can show up twice.
+- **A memory shared before the update and deleted on a machine still on 10.1.0, or deleted between that
+  machine's last old sync and its first new one,** can stay on an updated machine. That machine's sync
+  then prints `Not deleted: 1`. The old delete names only a row number, and a wrong guess would remove
+  another memory. Delete it there too if you want it gone. When it can be known which memory was
+  meant (the newest one that machine itself had sent under that number), the delete is carried out and
+  a copy is kept in the sync conflicts.
+- **Erasing a synced memory erases it on the other machines too.** `wyrm forget` and `wyrm truth purge`
+  now send a delete that every updated machine carries out, even where the memory was edited, at its
+  first sync once the delete has been on the server for 30 seconds.
+  The versions of the erased memory that are recognised in the sync conflicts go as well, one that was taken
+  back and one whose project has changed included, and the memory is never taken in again. Its words leave the
+  search index and the write-ahead log of the other machine too. This also holds when you erase after updating
+  and before the first new sync. What it does not reach: another memory's version that has the same words (see
+  above), a copy that is private on the other machine, also where 10.1.0 put it in a private project, a machine still on 10.1.0,
+  and a memory that was renamed between the last old sync and the erasure (the other machine prints
+  `Not deleted: 1`; erase it there too). The server's encrypted copies stay until the account is
+  deleted.
+- **A store restored from a backup, or copied to a second machine, recognises its own memories** when
+  the server sends them back, instead of adding each a second time. Two exceptions. A copy made before
+  the store ever wrote through Wyrm has no device id yet, and the two copies then count as two stores.
+  And a memory that was first synced and renamed after the backup was taken comes back under its new
+  name beside the old one, and the other machines then get both; delete the one you do not want.
+- **A server that refuses this version of Wyrm** has its message shown (`pull failed: ...`), and the sync
+  exits 1. Nothing from the refused download is applied or counted as received. `last_pull_at` in
+  `wyrm cloud status --json` no longer moves when a download fails.
+- **`wyrm cloud status` names devices on an older Wyrm** (`remote.older_devices` with `--json`), once
+  they have sent something.
+- **A new machine with no projects gets the rows.** They used to be refused and set aside, because the
+  project number they named did not exist there. The project is now matched by repository or name, or
+  made.
+- **Another person's shared rows no longer hold up your own sync.** They are under a key this machine
+  does not have, and are passed over at once.
+- No schema migration: the tables are made by the first sync, and an older release still opens the
+  store. Rules, limits and what is planned: `docs/CLOUD-SYNC.md`.
+
+### Fixed: what you save is kept, and nothing changes by mistake
+- **A captured note is kept whole.** A note that opened with Update, Fix, Add, Build, Create or
+  Remove was filed as a to-do, cut at 200 characters, and answered "Captured"; the rest was gone.
+  A to-do whose title is shortened now keeps the full text in its description, and the answer
+  says so: "Saved as a to-do, quest:1 (title shortened, full text kept)". This covers
+  `wyrm_capture`, `wyrm capture` and the agent loop. Text already cut by an earlier version
+  cannot be brought back.
+- **The first word no longer makes a to-do.** Without a "TODO:" label, a note becomes one when it is a
+  single line of at most 120 characters that opens with an action word and does not state a fact:
+  "Update to Node 22" is a to-do, "Build server is ci-02 in Frankfurt" and "Build times dropped to 40s"
+  are memories. Anything longer is a memory. The answer names what was saved; when a note starts like a
+  to-do and was kept as a memory, or the other way round, it names the one call that files it the other
+  way. That call never deletes anything. The earlier row is marked superseded (a to-do is parked, a memory
+  goes back to the review queue), with the call that brings it back, only when the rule filed it for the
+  same agent in the same session within the last hour, and it is not shared, not used, reviewed, claimed or
+  changed, and holds no fix or tag the new row lacks. In every other case both rows stay and the answer says
+  why. A note kept as a memory at 60% confidence waits in the review queue, unseen
+  by recall, unless auto-approve is on (`wyrm review --auto on`); the answer says so and gives the
+  command you approve it with, `wyrm review approve <id>`.
+- **Other texts that were cut without a word are kept whole too:** data lake values (were cut at
+  10,000 characters), `wyrm session log` fields (8,000), daily-notes sections read by
+  `wyrm bridge` (2,400), edits to rendered memory files queued for review (4,000), and a title given
+  to `wyrm_act` (140). A data lake category over 200 characters or key over 500 is refused
+  instead of cut.
+- **`wyrm capture` and `wyrm search` take every word when the quotes are forgotten.** Only the first
+  word was used, and the answer was "Stored". The answer now shows the start of the stored text.
+- **A command that writes refuses what it does not know.** `--dry-run` on a command without a dry
+  run, a mistyped option and a mistyped word were ignored, and the command ran for real:
+  `wyrm backup create --dry-run` took a snapshot and deleted an older one, `wyrm setup remov` connected
+  every AI program it found. One check now stands in front of every such command. It exits with code
+  2, says "Nothing was changed" and names the closest real word. It also refuses a missing value, a
+  word where a number belongs, and a value outside the choices. A switch no longer swallows the
+  word after it: `wyrm maintenance --dry-run redact` ran plain maintenance for real. Commands that
+  only read still warn and run.
+- **`wyrm render` keeps a line you add inside its block.** It rewrote its block in `MEMORY.md`, `CLAUDE.md`,
+  `AGENTS.md` and the topic files, and a line written there was gone from the file and not in the store. Every
+  line Wyrm did not write now moves to just above the block, under a short comment, and the answer says how
+  many. Wyrm tells its own lines by a record of hashes it keeps in the store. For a file from an older version or
+  another machine it compares them with the memories this project has or had; there, a line of an erased
+  memory can be kept as if it were yours. The files are replaced whole, so an interrupted write leaves the old one.
+- **`wyrm doctor` and `wyrm report` always answer.** On a damaged memory file or a full disk they printed
+  nothing at all. They now name the file, say what is wrong and give the next step, with the name of
+  your newest backup. Doctor checks the file itself first, so a damaged one no longer passes. Other
+  commands that fail on the store say the same instead of "SqliteError".
+- **`wyrm doctor` and `wyrm report` never change the store.** They opened it for writing. On a damaged
+  file SQLite then copied the log of recent writes (the -wal file) into it and deleted the log, or deleted
+  a log it could not read, with the latest writes in it. They now copy the -wal and -shm to
+  `~/.wyrm/doctor/` first, read the store read-only, and say how many complete writes the log holds and
+  where the copy is; the copy is removed when the store is fine. With no backup, the steps say to move the
+  -wal together with the main file: moving the main file alone made Wyrm delete the log beside it.
+- **`wyrm backup restore <file> --apply` works on a damaged store.** It failed on the store it was meant to
+  replace. The damaged file and its log files are moved aside and kept, each time under a name of their own,
+  so a second restore never overwrites the first copy. The restored store is private (0600), like the copy
+  set aside.
+- **An age takes a unit.** `--older-than`, `--days`, `--stale-days`, `--archive-days` and
+  `--ingest-retain-days` take 90, 90d, 12w, 3m (30 days a month) or 1y. Anything else is refused with
+  exit code 2. `WYRM_PRUNE_OLDER_THAN=90d` keeps working: the first fix refused it, so the SessionEnd prune
+  hook stopped pruning.
+
+### Fixed: search and answers
+- **A fact that was replaced is no longer shown or counted as if it still held.** Wyrm keeps the old versions of
+  a fact as history. `wyrm_constellation` returned them beside the current one, and the status line and the
+  health snapshot (`wyrm metrics`) counted them. The number of facts can drop after the update; no fact was
+  removed.
+- **A search limited to a folder stays in it.** `wyrm_search`, `wyrm_ask`, the symbol tools, `wyrm_goal
+  action=list` and the hours report searched every project when the folder was unknown. They now say so
+  and return nothing. A folder inside a project means that project, and so do a path through a symbolic
+  link and the project's exact name. `wyrm_recall` and `wyrm_search` no longer read a path such as
+  "client-b" against the folder the server runs in: a name that is no project, and a folder that does not
+  exist (on Linux a path in other letter case is another folder), are refused, where they used to answer
+  from every project.
+- **`--project client-a` no longer answers for client-ab.** A name took the first project that contained it.
+  The exact name now wins, and a part of a name works only when one project has it. The same holds for
+  `project_name` in `wyrm_session_prime`.
+- **A failure recorded with an unknown folder is no longer shown in every project.** A git repository is
+  added as a project, any other unknown folder is refused.
+- **`wyrm search` finds words with a hyphen, a dot or a slash** in to-dos, sessions and the data
+  lake. Such a query failed without a word and read as "No results found".
+- **A provider that does not answer no longer costs 25 seconds a query.** It cost 25.5 seconds on every
+  recall and search. A query now waits 1.5 seconds by default, with one try, then the answer comes from
+  local keyword search, and after two failures in a row the provider is not asked for 60 seconds. `wyrm_search` names the mode that answered; it said
+  "hybrid" when only keywords had. Indexing in the background keeps its retries.
+  A provider that is slow but answers keeps meaning-based search. When `WYRM_NIM_TIMEOUT`,
+  `WYRM_OPENAI_TIMEOUT` or `WYRM_OLLAMA_TIMEOUT` is set, a query waits that long, as before. Without one,
+  a query that gave up still lets the request finish: a late answer ends any rest, and the next query
+  waits half as long again as that answer took. Only an error or no answer at all counts toward the rest.
+  A command that ends after its answer (`wyrm recall`, `wyrm search`, `wyrm rehydrate`) drops the open
+  request instead, so it does not stay running for it.
+- **The receipt names the provider whenever your query was sent to it.** It said "no data left this
+  machine" when the provider had received the query and then failed or never replied. It now says
+  "Your query was sent to <host>, which did not answer; results are from local keyword search."
+- **A read no longer fails or waits because its own counters could not be written.** While another process
+  held the write lock, recall found its results and then failed, and every other read waited 5 seconds or
+  more to write a log row. The same happened on a full disk. Reads now answer at once; the rows wait in
+  memory and are written when the store is free, at the latest when the server shuts down. If the store
+  is still held then, they are lost.
+- **A refused call says the true cause and a next step that works.** A save refused for its folder said
+  "projectPath is required" when a path had been given, and sent the agent to `wyrm_project action=scan`,
+  which failed or found nothing. The answer now names the folder, says whether it is unknown or inside a
+  project, and gives the exact `wyrm_session` call that registers it. Claiming a quest that does not exist
+  no longer says another agent has it. `wyrm_project action=list` shows each project's ID.
+- **Every refusal is logged with its reason.** Most had a row without one, and calls refused for a wrong
+  argument had no row. The row holds the reason and the shape of the arguments (names, types, lengths),
+  never their text. The usage numbers now count refusals and errors as failures.
+
+### Fixed: erasing
+- **Erased text could be read back from the search index.** After `wyrm forget`, a purged truth or
+  a rejected memory, the words stayed in the full-text index in their original order, and every
+  later backup copied them, while Wyrm said they were gone. Every index now drops a deleted row's
+  words with the row. A store from an earlier release gets one rebuild of its indexes, which also
+  drops words erased before the upgrade: the daily maintenance does it, or
+  `wyrm maintenance fts-rebuild`, or the first erase. `wyrm doctor` says whether it is done. It took
+  0.31 to 0.37 seconds on a test store of 12,000 memories, can be stopped and resumed between
+  indexes, and adds no migration.
+- **An erase no longer says that it is complete while the old text is still on disk.** That is so when another
+  program is reading the database at that moment. `wyrm truth purge`, `wyrm forget`, `wyrm ledger erase` and
+  `wyrm maintenance redact --apply --vacuum` now say what was erased and that it is not finished on disk, name
+  the command to run afterwards (`wyrm maintenance --vacuum`), and exit 1. `wyrm maintenance` no longer says
+  that it emptied the write-ahead log when it did not, and exits 1 then if it was run with `--vacuum` or erased
+  something itself.
+- **An erase now says what it did not reach.** `wyrm forget`, `wyrm truth purge`, `wyrm ledger
+  erase` and a rejection name the backups made earlier that still hold the text. Backups themselves are never changed.
+- **`wyrm forget --match` now looks in a row's metadata values as well,** where a connector keeps
+  the sender: a value that is the text, or holds it as a whole word. A field's name is never a match
+  (`--match Ruth` does not take every batch that counts a "truth"). Every value counts, however
+  many there are, a repeated key and a number (a phone stored as one) included. The dry run says where each row
+  matched: in its text, or in which metadata field.
+- **Names taken from an erased or rejected memory leave the knowledge graph,** unless another
+  memory of the project contains the name or a person gave it an alias. The versions cloud sync had
+  kept of a rejected or pruned memory go with it.
+
+### Fixed: secrets and encryption
+- **Most current credential formats were stored in clear.** Of 96 formats pasted as a test, 60 were
+  stored unredacted by a memory, a session note, the session hooks and the live-session board; the
+  capture ledger had a stronger redactor of its own. One redactor now guards every way text enters
+  the store. It recognises a credential by its form: a provider's prefix, a private key, a token's
+  shape, a password in a URL, a generated-looking value after a secret's name or after a command's
+  password option (`mysql -p`, `curl -u user:`), and "the wifi password is Lotus#2026" in a
+  sentence when the value has a digit and a letter, is 8 or more characters and is not an e-mail,
+  a path, a URL or words joined by dashes. Of the 96 it removes 94 entirely and most of a third: a
+  value after `--password` on any command is left (in memory text it is mostly an option), and so
+  is a password in a sentence with no digit in it (the capture ledger removes both). 88 ordinary texts, and 75 ordinary developer lines from a review (ports, user ids,
+  cache keys, `docker build --secret id=...`), come back unchanged.
+- **"Encryption enabled" was said when nothing was encrypted afterwards.** `wyrm setup --encrypt
+  --enable` (and the tool `wyrm_encrypt_setup`) turned encryption on only until the command
+  exited, so values saved later were stored in clear. Both now refuse and print the steps that do
+  work: the key in the vault, and the server started through `wyrm vault exec`. `wyrm doctor`, the
+  next server start and `wyrm setup --encrypt` tell anyone who used the old command, with the
+  number of values saved in clear since.
+- **A key that cannot be used no longer means storing in clear.** A server started with a
+  `WYRM_ENCRYPTION_KEY` it cannot use (shorter than 8 characters) refuses those writes.
+- **Servers starting together no longer write different salts** for `WYRM_ENCRYPTION_KEY`, which
+  left some saved values impossible to decrypt. The salt is created once and read by the rest, on a
+  filesystem without hard links too.
+- **Some passphrase vaults shared one salt.** A vault made before each install had a salt of its own,
+  and one moved to a passphrase with `wyrm vault secure`, kept the same salt on every machine, at a
+  low scrypt cost, so one table of guesses served every such vault stolen from a backup. The next `wyrm vault` command that opens
+  one re-encrypts it with a salt of its own and eight times the cost. A copy of the
+  old file is made first, and it goes only when the new one has been read back or the old one is in place
+  again. If neither can be done, the copy stays beside the vault, and the message names it and gives the command
+  that puts it back; until then Wyrm starts no new vault in its place. A copy that stayed goes later only when
+  Wyrm can open it and the vault has every secret in it, with the same value. Otherwise it stays and is named, so an
+  older backup put in the vault's place does not cost you a newer secret. On a full disk, in a folder that
+  cannot be written, or while another computer holds the lock, the vault still opens as before.
+  Commands that change the vault, and that re-encryption, take turns through a lock file
+  (`vault.lock`), so two at once neither lose a secret nor leave the vault unreadable. `vault.salt`
+  stays, for an older Wyrm on the same vault. Keychain and keyfile vaults are unchanged.
+- **A vault secret named `__proto__` or `constructor`** can be stored, read and removed like any other.
+  Before, the first was reported as stored and lost, and reading the second failed.
+- **A page or file could keep the capture ledger's hook busy for a minute,** and the record of that
+  tool call was lost. 40 KB of `X-Token-Key-Auth-` was enough, and a long run of blank lines after
+  `- name: a` took 5 seconds. Every redaction pattern is now bounded, and a test runs each one on
+  100 KB of hostile text with a limit of 250 ms.
+- **The session-capture hook cuts long text at a space when one is near,** so a token is seldom
+  passed in half to the redactor; text with no spaces (Japanese, Chinese, a long URL) is cut where
+  it is and keeps its length.
+
+### Security: who may do what
+- **`wyrm grove policy` changes the project you name, and no other.** It took any part of a name, and tried a
+  number as a part of a name first: `wyrm grove policy 2 cloud` opened a project called `client-2` instead of
+  project 2, and the next cloud sync could then send that project's memories that were marked `org` or `public`.
+  If you use a hosted embedding provider, the text of all its memories, quests and sessions could go there too,
+  marked or not.
+  With two projects of the same name it changed the first. This was so in 6.16.0 to 10.1.0. The command now takes
+  a project's number, its full path or its whole name, when only one project has it. Otherwise it changes
+  nothing and lists the projects that come close. The answer gives the project's number and path. If you have
+  used the command, check each project's lane with `wyrm grove status`, and close one with
+  `wyrm grove policy <number> private`; that does not take back what a sync has already sent.
+- **A record is found by its id and its project together.** Ids are small numbers shared by every
+  project on a machine, and 21 tools and the memory resource looked them up alone: a session in one
+  project could delete another project's memory or lift its failure block by guessing a number.
+  Every id is now checked against the project of the call, which is the one `projectPath` names or
+  the one at the server's folder. An id of another project is answered "not found", in the same
+  words as an id nobody has. The tools that take an id accept `projectPath` beside it.
+  A project number (`project_id`) no longer reaches another project by itself, `wyrm_prune` covers
+  the project of the call and not every project, and `wyrm://memory/{id}` and
+  `wyrm://project/{id}/...` read the project the server runs in. A server started outside every
+  registered project names the project in the address: `wyrm://project/{id}/memory/{id}`.
+- **A name on a call is no longer an answer to "is this the person?".** `wyrm_failure_resolve` took
+  any word in `actor` and lifted a block you had confirmed. One function now answers the question
+  (`src/person.ts`), and it says yes in two places only: the `wyrm` command line, in a shell that does
+  not name itself an agent (`WYRM_AGENT_ID`, `WYRM_RUN_ID`, `WYRM_WRITER_ID`), and the dashboard, in a
+  session its one-time sign-in made.
+  - A failure you confirmed, or one that blocks with no agent's name on it, is resolved by you:
+    `wyrm failure resolve <id>`. Any agent resolves what an agent recorded, and no name is asked for.
+  - Making a failure apply to every project (`promote: "global"`) is yours. An agent may still widen a
+    run's failure to its project.
+  - A run that ends as abandoned no longer drops a block you confirmed in it.
+- **A fact you set is changed by you.** An agent could replace it with one `wyrm_truth_set`. Yours are the
+  facts written with `wyrm truth set <key> "<value>"` (new) or `wyrm capture --mode truth`. An agent's
+  different value for one, under any category, now waits beside it as a proposal: `wyrm_truth_get`
+  shows it, the session brief counts it, and `wyrm review` accepts or drops it. An agent still adds
+  facts, changes facts an agent wrote, and re-asserts yours unchanged. To make an agent's fact yours,
+  state it: `wyrm truth set`.
+- **The review queue is decided by you.** `wyrm_review` approved and permanently deleted for any
+  caller, live memories included. It now shows the item and gives the command to hand you:
+  `wyrm review approve <id>` or `wyrm review reject <id>` (new), or the dashboard. Over HTTP an API key
+  no longer decides the queue; the signed-in dashboard does. The key can still ask for a dashboard
+  sign-in link (`POST /ui/login-token`), so whoever holds it can sign in as you: keep it as you keep
+  the store. `auto_approve` on `wyrm_import_git` and
+  `wyrm_import_pr` is ignored on a tool call, so imported rows wait for you.
+- **A memory that may be yours is deleted by you.** `wyrm_prune` deleted any stale memory below a
+  confidence the caller chose, yours included, with no record. A prune by anyone but you, `wyrm prune`
+  and the end-of-session prune included, now removes only memories an agent wrote: one written over
+  MCP, by a hook or by a named agent. A memory typed at the command line, sent over the HTTP API,
+  copied from another of your machines, kept in your own lane, approved by you, or written before
+  Wyrm recorded who wrote what is left, and the prune says how many it left. Each prune is on the
+  audit trail (`governance.memory.prune`). `wyrm prune` in your own terminal asks you to type a word
+  and then lists and deletes every stale memory, yours included, as it always did; the end-of-session
+  prune covers what agents wrote and tells you that command. One at a time: `wyrm review reject <id>`.
+- **Policy is yours too**: automatic approval, a project's sync policy and who can see a record from
+  other projects are refused to anyone else, and a change of sync policy is now on the audit trail. A
+  sync conflict settled by a tool writes content only: no trust lane, no review flag, no visibility.
+- **One screen for everything that leaves the store towards an agent.** A line in a session's notes that
+  read like an order came back word for word as the first section of every brief, "where we left off",
+  in every client but Claude Code. The screen that truths and failures had is now applied once more at
+  each door: every answer, error, prompt and resource of the MCP server, every HTTP answer to a
+  program, the command line when its output goes to a pipe, the text given to a model Wyrm calls, and
+  the files `wyrm render` writes for an assistant to load (CLAUDE.md, AGENTS.md, Cursor and Copilot
+  rules). Such a line is replaced by a note, and a tag that could close Wyrm's own wrapper is taken
+  apart; everything else is passed byte for byte. You read your records as written in a terminal, in
+  the signed-in dashboard, or with `--as-recorded`. It is a list of patterns, so it lowers the risk and
+  does not end it.
+- **A lease needs a running process behind it.** A name announced over MCP with no process could hold a
+  branch, a chat or a deploy for a day, and the lease guard then refused you with nobody to find or
+  stop. Such a claim now lasts 5 minutes at a time and 10 in all on one key, whoever renews it. Over
+  MCP an agent cannot announce or take a lease under another running session's id, and a pid is
+  recorded only when it is the server's own client (or the server); naming an older process above
+  it, such as `systemd --user`, no longer counts. `wyrm presence announce --pid` records only the
+  command's parent or the process above that. `wyrm lease clear '<key>'` (new) frees a key
+  whoever holds it: it is your command, every refusal names it, and the guard denies it to an agent's
+  shell. Systems without `/proc` keep the rule they had.
+- **Your acts on the command line need your terminal.** An agent with a shell could run `wyrm truth
+  set`, `wyrm truth purge`, `wyrm review approve` or `wyrm failure resolve` and count as you. Each act that is yours alone
+  (listed in `docs/security/person-rights.md`) now runs only in a terminal of its own, after you type
+  the word its prompt shows; `y` is not that word and `--yes` does not skip it. Without a terminal, as
+  in an agent's shell or Claude Code's `!`, the command changes nothing and prints itself for the agent
+  to hand you. The lease guard that `wyrm setup` installs also denies these commands in an agent's
+  Bash, plain or wrapped (`timeout`, `npx`, `bash -c`, `script -c`). An agent that gives the command a
+  terminal of its own (tmux, screen, socat, `ssh -t`, a Python or `expect` pty) and reads the word is
+  not stopped, and other spellings (a brace group, a script file) pass the guard though the command
+  still refuses them without a terminal; `docs/security/person-rights.md` lists them. Every other command, `wyrm
+  capture`, `wyrm review --list` and resolving an agent's own failure among them, runs as before, as
+  anyone. `wyrm prune` runs anywhere, but only at your terminal does it include memories that may be
+  yours.
+- **What was done in your name is said at the next start.** An agent with a shell can run `wyrm` too,
+  and the two cannot be told apart. So each such act is noted as it is made, and the next session
+  start shows you a line such as "From the command line, at 14:02: a block you confirmed was lifted
+  (failure #12)." The lines come from fixed templates, the most serious first, with none dropped for
+  room, and are said for a day after the session-start hook first shows them to you. They are not
+  read from the audit log: `wyrm_audit_log` refuses a `governance.` kind and a `channel` of `cli` or
+  `dashboard`, and an agent's own prime does not count as shown; the lease guard denies `wyrm rehydrate
+  --mark-shown` in an agent's Bash.
+
+### Security: the local server
+- **No request ends `wyrm serve`.** `GET //` made the address parser throw outside every handler, so any
+  web page you had open could stop the server with one request. A request whose address cannot be read
+  gets a 400, every request is answered inside one handler, and each long-lived Wyrm process has one
+  last handler that logs an unexpected error and goes on. A port that is already in use ends the
+  process with the reason.
+- **`wyrm_sync` follows no links.** A repository could plant `.wyrm/hoard.md` as a link to a file
+  elsewhere, and Wyrm read that file into the store on import and overwrote it on export. A link in a
+  project's `.wyrm` folder, or the folder itself being one, is refused.
+- **`wyrm serve` contacts the account service only with a licence installed**, and never with
+  `WYRM_LICENSE_REFRESH=0`, as `docs/EGRESS.md` says. A free install did at every start. Started as
+  `http-fast.js` it had the opposite fault: it never asked, licence or not.
+- **The bridge connector has the guard replication has.** It sent its token wherever its address or a
+  redirect pointed. Now a link-local address is always refused, a redirect is never followed, the
+  answer is bounded, and a name that resolves to a private or tailnet address needs your word. A
+  bridge whose URL names this machine (`localhost`, `127.0.0.0/8`, `::1`) is always allowed; another
+  name that resolves there needs your word too.
+- **The address that is checked is the address that is reached.** A peer's or a bridge's name is
+  resolved once, every address it gives is checked, and the connection goes to a checked one. Before,
+  only the text of the URL was read.
+
+### Changed
+- The messages for a Pro feature name the page where you join: https://account.ghosts.lk/app/licences. They
+  said to write an email.
+- Opening a passphrase vault takes about 0.4 seconds instead of 0.05, by design.
+- `wyrm setup --encrypt`, the docs and `wyrm_capabilities` say exactly what the key covers: the
+  values saved with `wyrm_data_insert` and `wyrm_data_batch_insert`, and nothing else in the store.
+- Counting a use of a memory no longer rewrites its entry in the search index. Deleting a memory
+  or editing its text costs more than before (about 6 ms instead of 1 ms on the test store).
+
+### Known limits
+- **On a completely full disk, a save can be reported as saved and be gone.** Keep some space free, and after
+  a full disk check that your latest notes are there. This is not fixed in 10.1.1; a fix is coming next.
+- A program with SQLite older than 3.42 can read a cleaned store's tables but cannot search it or
+  change indexed text. Wyrm carries its own SQLite and is not affected.
+- Close your AI apps and other Wyrm programs before you restore. Anything they save while the restore
+  runs can be lost. This is true of `wyrm backup restore`, `wyrm sync import` and
+  `wyrm_cloud_backup action=restore`, on every system.
+
 ## [10.1.0] - 2026-12-19 - Live sessions, a smaller install, and post-quantum signatures
 
 Wyrm 10.1 keeps track of every Claude Code session on a machine while it works, and stops two
